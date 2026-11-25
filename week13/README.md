@@ -1,0 +1,217 @@
+# 13주차 정리 (깃옵스) — Argo CD, 배포 전략, 모니터링
+
+## 목표
+
+- GitOps("Git이 곧 진실")의 개념과 기존(Push) 배포 방식과의 차이를 설명한다.
+- Argo CD를 설치하고, Git 저장소와 클러스터를 실제로 동기화한다.
+- Drift(클러스터가 Git과 달라지는 것)가 자동으로 복구되는 과정을 직접 관찰한다.
+- 배포 전략(Recreate, Rolling, Blue/Green, Canary)과 A/B 테스트의 차이를 설명한다.
+- 모니터링이 필요한 이유와 메트릭/로그/트레이스의 차이를 설명한다.
+
+12주차 끝에 남겼던 고민("GHCR에 새 이미지가 올라온 것과 실제 배포는 별개다", "`kubectl set image`를 계속 손으로 입력해야 하나?")을 이번 주 Argo CD로 풀었다.
+
+---
+
+## 단어 정리
+
+| 단어 | 뜻 |
+|---|---|
+| GitOps | Git + Operations: **Git으로 운영**한다 |
+| Sync (동기화) | 클러스터 상태와 Git의 선언을 같게 맞추기 |
+| Drift (표류) | 실제 상태가 Git의 선언에서 벗어난 것 |
+| Prune (가지치기) | Git에서 지워진 리소스는 클러스터에서도 제거 |
+| Self-heal (자가 치유) | 누가 손으로 바꿔도 Git 기준으로 되돌림 |
+
+## Push 방식 vs Pull 방식(GitOps)
+
+지금까지(12주차)는 "CI가 클러스터에 직접 명령"하는 Push 방식을 썼다면, GitOps는 **클러스터 안의 에이전트(Argo CD)가 Git을 지켜보다가 끌어간다(Pull)**.
+
+| | Push (CI가 직접 배포) | Pull (GitOps, Argo CD) |
+|---|---|---|
+| 클러스터 수정 주체 | 바깥의 CI 서버 | 클러스터 안의 Argo CD |
+| 필요한 권한 | CI에 클러스터 접속 권한을 줘야 함 | 바깥에 줄 권한이 없음 |
+| 배포 기록 | 파이프라인 로그를 따로 관리 | Git 히스토리가 곧 배포 기록 |
+| 누가 손으로 수정하면 | 별도의 감지/복구 체계 필요 | selfHeal이 감지하고 되돌림 |
+| 되돌리기 | 이전 파이프라인 다시 실행 | `git revert` |
+
+- Git(원하는 상태) vs 클러스터(현재 상태) — **Argo CD는 둘을 계속 비교하고 맞추는 감시자**다.
+
+---
+
+## Argo CD 설치 (minikube, 실제 수행)
+
+```bash
+$ kubectl create namespace argocd
+namespace/argocd created
+$ kubectl apply -n argocd --server-side --force-conflicts -f \
+    https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+service/argocd-server serverside-applied
+deployment.apps/argocd-server serverside-applied
+statefulset.apps/argocd-application-controller serverside-applied
+...
+$ kubectl get pods -n argocd
+NAME                                                READY   STATUS    RESTARTS   AGE
+argocd-application-controller-0                     1/1     Running   0          5m
+argocd-applicationset-controller-56846db5fb-6z4z6   1/1     Running   0          5m
+argocd-dex-server-5fd759dd9-xdsdm                   1/1     Running   0          5m
+argocd-redis-86d4d669f7-sjzx4                        1/1     Running   0          5m
+argocd-repo-server-966c64566-gr6sj                   1/1     Running   0          5m
+argocd-server-677c666df4-gr4mx                       1/1     Running   0          5m
+```
+
+```bash
+$ kubectl port-forward svc/argocd-server -n argocd 8443:443
+Forwarding from 127.0.0.1:8443 -> 8080
+$ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
+<초기 admin 비밀번호>   # https://localhost:8443 접속 시 사용, "안전하지 않음" 경고는 Argo CD의 자체 서명 인증서라서 정상
+```
+
+> `-n argocd`를 빠뜨리면 `default` 네임스페이스에 수십 개 오브젝트가 그대로 섞여 들어가 엉망이 된다 — 반드시 네임스페이스를 지정해서 적용해야 한다.
+
+---
+
+## 애플리케이션 등록
+
+저장소 루트의 [`argocd-application.yaml`](../argocd-application.yaml) (※ `guestbook/`이나 `week13/` **안에 넣으면 안 됨** — Argo CD가 감시하는 경로 안에 자기 자신의 설정까지 들어가면 자기 자신을 관리 대상으로 삼아버린다):
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: guestbook
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/quequuen/DevOps.git
+    targetRevision: main
+    path: week11            # 현재 guestbook 매니페스트가 있는 경로
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: true            # Git에서 지운 리소스는 클러스터에서도 삭제
+      selfHeal: true          # 누가 손으로 바꾸면 Git 기준으로 되돌림
+```
+
+```bash
+$ kubectl apply -f argocd-application.yaml
+application.argoproj.io/guestbook created
+
+$ kubectl get application guestbook -n argocd
+NAME        SYNC STATUS   HEALTH STATUS
+guestbook   Synced        Healthy
+```
+
+등록한 리소스 4개가 모두 Synced로 올라온 것을 `status.resources`로 확인:
+
+```json
+[{"kind":"ConfigMap","name":"guestbook-config","status":"Synced"},
+ {"kind":"Service","name":"redis","status":"Synced"},
+ {"kind":"Deployment","name":"guestbook","status":"Synced"},
+ {"kind":"Deployment","name":"redis","status":"Synced"}]
+```
+
+> [참고] 이 repoURL은 11주차 실습 때 만든 `week11/` 경로를 그대로 가리킨다. 강의자료의 예시는 `guestbook/k8s/`로 모든 매니페스트를 한 곳에 모아 두는 구조인데, 이 저장소는 지금까지 주차별 폴더(`week09/`, `week11/`)에 매니페스트를 나눠 둔 상태라 구조가 다르다 — 아래 "고민거리"에 정리.
+
+---
+
+## Drift(표류) 자동 복구 — 실제로 겪은 사례
+
+애플리케이션을 등록하기 전, 지난주 실습 중 `guestbook` replica 수를 4로 올려놓고 그대로 둔 상태였다 (Git의 `week11/deployment.yaml`에는 `replicas: 2`로 선언돼 있음). **Argo CD를 연결하자 등록한 지 몇 초 만에 자동으로 2개로 되돌렸다** — 손으로 아무것도 안 했다.
+
+```bash
+# 등록 직전
+$ kubectl get deployment guestbook -o jsonpath='{.spec.replicas}'
+4
+
+# Application 등록 → automated.selfHeal 적용 직후
+$ kubectl get pods -l app=guestbook
+NAME                         READY   STATUS        RESTARTS   AGE
+guestbook-68c4d4fdbf-4kfbc   1/1     Terminating   0          34h
+guestbook-68c4d4fdbf-6x7tq   1/1     Running       0          34h
+guestbook-68c4d4fdbf-q9b6m   1/1     Running       0          34h
+guestbook-68c4d4fdbf-wgp89   1/1     Terminating   0          34h
+
+$ kubectl get deployment guestbook -o jsonpath='{.spec.replicas}'
+2
+```
+
+Git(원하는 상태) = `replicas: 2`, 클러스터(현재 상태) = `replicas: 4` → **OutOfSync** → `selfHeal`이 감지하고 맞춤 → 다시 **Synced**. 강의자료가 설명한 "드리프트 → 관찰 → 비교 → 조치"가 그대로 일어난 것을 직접 확인했다.
+
+- 급하게 `kubectl scale`, `kubectl edit`으로 실험하고 원복을 깜빡하는 것이 실무에서 드리프트가 생기는 가장 흔한 이유라는 걸 몸으로 겪었다.
+
+---
+
+## Argo CD 화면 읽는 방법
+
+| 구분 | 값 | 의미 |
+|---|---|---|
+| Health | Healthy | 리소스가 정상 동작 (Pod Ready 등) |
+| Health | Progressing | 바뀌는 중 (롤링 업데이트 진행) |
+| Health | Degraded | 문제 있음 (ImagePullBackOff, CrashLoopBackOff 등) |
+| Health | Missing | Git에는 있지만 클러스터에 아직 없음 |
+| Sync | Synced | 클러스터 = Git |
+| Sync | OutOfSync | 클러스터 ≠ Git (곧 맞추거나, 자동 동기화가 꺼져 있는 상태) |
+
+- `Synced` + `Degraded`도 가능하다 — Git 내용 그대로 정확히 배포했는데, **그 Git 내용 자체가 틀린 경우**(예: 존재하지 않는 이미지 태그). 이때는 트러블슈팅 3단 루틴(`get → describe → logs`)으로 돌아가서 확인한다.
+- CI → CD 연결은 자동이 아니다: ① CI가 새 이미지를 GHCR에 게시 → ② `deployment.yaml`의 `image:`를 그 태그로 바꾸는 PR을 사람이 머지 → ③ Argo CD가 바뀐 Git을 감지해 배포. **이미지를 푸시하는 것만으로 Git의 `image:`가 바뀌지는 않는다.**
+
+---
+
+## 배포 전략
+
+| 전략 | 비유 | 방법 | 감당해야 할 것 |
+|---|---|---|---|
+| Recreate | 가게 문 닫고 인테리어 | 옛 Pod 전부 내리고 → 새 Pod | 그 사이 서비스 중단 |
+| RollingUpdate (기본값) | 직원을 한 명씩 교대 | 새 Pod를 점진적으로 늘리고 기존 Pod를 점진적으로 줄임 | 잠깐 두 버전이 섞임 |
+| Blue/Green | 옆에 새 매장 차리고 간판만 교체 | v2를 다 띄워 두고 → Service selector 한 줄로 한 번에 전환 | 두 환경 유지 비용 |
+| Canary | 손님 10%만 새 메뉴로 | 일부에게만 v2 → 지켜본 후 → 늘리기 | 지켜볼 사람이 필요 |
+
+- **Blue/Green 전환**은 실제로는 `kubectl patch svc guestbook -p '{"spec":{"selector":{"version":"green"}}}'`처럼 Service의 selector 한 줄만 바꾸는 것이다. 문제가 생기면 selector를 `blue`로 되돌리면 끝 — 옛 Pod가 그대로 살아있기 때문.
+- **Canary**는 "새 버전이 안전한가?"를 에러율·응답시간으로 지켜보는 것이고, **A/B 테스트**는 배포 전략이 아니라 "어느 쪽이 더 좋은가?"(클릭률 등 비즈니스 지표)를 보는 실험이라는 점에서 질문 자체가 다르다.
+- 정답은 없고 상황에 맞게 고른다: DB 구조가 바뀌어 두 버전이 같이 돌면 안 될 때는 Recreate, 평소의 작은 배포는 Rolling, 문제 생기면 즉시 통째로 되돌려야 할 때는 Blue/Green, 큰 변경을 일부에게 먼저 내보낼 때는 Canary.
+
+## 모니터링 (개념 정리)
+
+| 종류 | 형태 | 대표 도구 | 예 |
+|---|---|---|---|
+| Metric(메트릭) | 숫자 (시간에 따라) | Prometheus | CPU 80%, 요청 1200/초 |
+| Logs(로그) | 텍스트 기록 | Loki, ELK | `ERROR: DB 연결 실패` |
+| Traces(트레이스) | 요청의 여정 | Jaeger | "이 요청이 3초 걸린 이유" |
+
+```
+[앱/노드] ◀──메트릭 수집(주기적으로 찾아감)── [Prometheus] ──조회──▶ [Grafana] 시각화
+```
+
+- Prometheus: 주기적으로 찾아가서 숫자를 가져옴 / Grafana: 가져온 숫자를 대시보드로 보여줌 / Alertmanager: 임계값을 넘으면 알림.
+- 메트릭은 "무엇이 이상한가?"를, 로그는 "왜 이상한가?"를 답해준다 — 그래서 둘 다 필요하다.
+- "측정할 수 없으면 개선할 수 없다" — 이번 주는 `kubectl get application`으로 Sync/Health 상태만 숫자처럼 확인했고, Prometheus/Grafana 설치·대시보드 구성은 이번 실습에서는 직접 하지 않았다. 다음 과제로 남긴다.
+
+---
+
+## 트러블슈팅
+
+| 증상 | 원인 | 확인 |
+|---|---|---|
+| `port-forward: unable to forward port ... Pending` | Argo CD Pod가 아직 준비 안 됨 | `kubectl get pods -n argocd -w`로 전부 `Running` 될 때까지 대기 (1~3분) |
+| `https://localhost:8443`이 안전하지 않다는 경고 | Argo CD가 스스로 만든 인증서 (정상) | "고급 → localhost로 이동" |
+| Argo CD 화면에 아무것도 안 뜸 | 레포가 private, 또는 `repoURL`/`path` 오타 | `gh repo view --json visibility`로 PUBLIC 확인, YAML 재확인 |
+| "머지했는데 안 바뀌어요" | main에 머지 안 됨 / path 밖의 파일 / 아직 반영 전(기본 2~3분 간격) | `gh pr view`로 머지 확인, Argo CD 화면에서 Refresh/Sync 클릭 |
+
+---
+
+## 고민거리 (다음으로 이어짐)
+
+- **매니페스트 경로 불일치**: 강의자료는 모든 쿠버네티스 매니페스트를 `guestbook/k8s/` 한 곳에 모아 두고 그 경로를 Argo CD가 지켜보는 구조를 전제로 한다. 이 저장소는 9~11주차 실습이 각각 `week09/`, `week11/` 폴더에 나뉘어 있어서(그리고 `week10/`은 별도 사정으로 손대지 않기로 함) 이번 실습에서는 일단 `week11/` 경로를 그대로 가리키게 등록했다. 다음에 `guestbook/k8s/`로 모으는 정리 PR을 한 번 올리고 Argo CD의 `path`를 그쪽으로 옮기는 게 깔끔할 것 같다.
+- **Secret과 GitOps의 충돌**: 11주차에서 "비밀번호는 Git에서 분리"하기로 했는데(`secret.yaml`을 `.gitignore`), GitOps는 "Git에 없는 건 관리하지 않는다"가 원칙이라 Argo CD는 Secret을 전혀 모른다 — 그래서 Secret은 미리 손으로 `kubectl apply`해 둬야 하고, Git에서 지워도 Argo CD가 지우지 않는다. 실제 운영에서는 Sealed Secrets나 외부 비밀 관리 도구로 이 틈을 메운다고 한다.
+- Prometheus/Grafana로 실제 CPU/메모리 그래프를 보는 것은 아직 안 해봤다 → 다음 실습 과제.
+
+## 환경 정리
+
+```bash
+$ kubectl delete -f argocd-application.yaml
+$ kubectl delete namespace argocd
+$ minikube stop
+```
