@@ -117,6 +117,51 @@ guestbook   Synced        Healthy
 
 ---
 
+## 실습1 — Git 변경하기 (PR로 replicas 2→4, 실제 수행)
+
+PDF가 시키는 대로 **kubectl이 아니라 PR로** 클러스터를 바꿔봤다.
+
+```bash
+$ git switch main && git pull --ff-only
+$ git switch -c ops/scale-four
+# week11/deployment.yaml의 replicas: 2 → 4로 수정
+$ git add week11/deployment.yaml
+$ git commit -m "ops: guestbook replicas 2→4 (실습1)"
+$ git push -u origin ops/scale-four
+$ gh pr create --fill          # PR #11
+$ gh pr merge 11                # 사람이 직접 머지 (보호 규칙상 자동화 불가)
+$ git switch main && git pull --ff-only
+$ SCALE_COMMIT=$(git rev-parse HEAD)   # acb6628
+```
+
+머지 후 **아무도 `kubectl`을 입력하지 않았는데**, Argo CD가 기본 polling 주기(약 3분) 안에 새 커밋을 감지해서 자동으로 반영했다.
+
+```bash
+# 머지 직후 — 아직 이전 커밋을 보고 있음
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.revision}'
+d3e519d8928a1efa5946508f13ee83f8ce0c58f8
+
+# 약 3분 후 — 자동 재확인, 머지 커밋으로 갱신됨
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.revision}'
+acb6628700a398d2593d21bbefbeea68afdec012
+
+$ kubectl get pods -l app=guestbook
+NAME                         READY   STATUS              RESTARTS   AGE
+guestbook-68c4d4fdbf-5s5f6   0/1     ContainerCreating   0          0s
+guestbook-68c4d4fdbf-6x7tq   1/1     Running             0          2d16h
+guestbook-68c4d4fdbf-h2wbd   0/1     ContainerCreating   0          0s
+guestbook-68c4d4fdbf-q9b6m   1/1     Running             0          2d16h
+
+# 잠시 후 4개 모두 Running
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.status} {.status.health.status}'
+Synced Healthy
+```
+
+- 확인한 것: **우리는 kubectl을 한 번도 입력하지 않았다.** `main`에 PR을 merge만 했을 뿐인데 클러스터가 바뀌었다 — 이것이 Push(12주차 CI)와 Pull(GitOps)의 가장 핵심적인 차이다.
+- Sync 상태가 잠깐 `Progressing`으로 바뀌는 것도 관찰했다 (새 Pod가 뜨는 동안).
+
+---
+
 ## Drift(표류) 자동 복구 — 실제로 겪은 사례
 
 애플리케이션을 등록하기 전, 지난주 실습 중 `guestbook` replica 수를 4로 올려놓고 그대로 둔 상태였다 (Git의 `week11/deployment.yaml`에는 `replicas: 2`로 선언돼 있음). **Argo CD를 연결하자 등록한 지 몇 초 만에 자동으로 2개로 되돌렸다** — 손으로 아무것도 안 했다.
