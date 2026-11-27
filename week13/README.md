@@ -189,6 +189,47 @@ Git(원하는 상태) = `replicas: 2`, 클러스터(현재 상태) = `replicas: 
 
 ---
 
+## 실습3 — 롤백 (`git revert`, 실제 수행)
+
+실습1에서 올린 "replicas 2→4" 커밋을 **kubectl이 아니라 `git revert`로** 되돌렸다.
+
+```bash
+$ git switch main && git pull --ff-only
+$ git switch -c ops/revert-scale
+$ git revert 3cf17e4 --no-edit   # 실습1의 변경 커밋을 되돌림
+$ git commit --amend -m "ops: guestbook replicas 4→2 복구 (실습3 - git revert)"
+$ git push -u origin ops/revert-scale
+$ gh pr create --fill   # PR #12
+$ gh pr merge 12         # 사람이 직접 머지
+```
+
+머지(`3aaf3db`) 후, Argo CD가 다시 polling 주기 안에 감지해서 **스스로 Pod 2개를 Terminating시키고 2개로 되돌렸다**.
+
+```bash
+$ kubectl get pods -l app=guestbook
+NAME                         READY   STATUS        RESTARTS   AGE
+guestbook-68c4d4fdbf-5s5f6   1/1     Terminating   0          27h
+guestbook-68c4d4fdbf-6x7tq   1/1     Running       0          3d19h
+guestbook-68c4d4fdbf-h2wbd   1/1     Terminating   0          27h
+guestbook-68c4d4fdbf-q9b6m   1/1     Running       0          3d19h
+
+# 잠시 후
+$ kubectl get pods -l app=guestbook
+NAME                         READY   STATUS    RESTARTS   AGE
+guestbook-68c4d4fdbf-6x7tq   1/1     Running   0          3d19h
+guestbook-68c4d4fdbf-q9b6m   1/1     Running   0          3d19h
+
+$ kubectl get deployment guestbook -o jsonpath='{.spec.replicas}'
+2
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.status} {.status.health.status}'
+Synced Healthy
+```
+
+- `kubectl rollout undo`와 달리, **되돌린 사실 자체가 커밋(`Revert "replicas 4"`)으로 Git에 남는다** — "누가, 언제, 왜 되돌렸는지"가 기록되고 PR로 리뷰도 받을 수 있다. 이 차이가 PDF가 강조한 `rollout undo` vs `git revert` 비교의 핵심이다.
+- 만약 `kubectl rollout undo`로 되돌렸다면, selfHeal이 다시 Git 기준(`replicas: 4`, 그때는 아직 revert 전)으로 되돌려 버렸을 것이다 — GitOps에서는 클러스터를 직접 고치는 게 "고치는 것"이 아니라 오히려 자기 자신과 싸우는 꼴이 된다.
+
+---
+
 ## Argo CD 화면 읽는 방법
 
 | 구분 | 값 | 의미 |
