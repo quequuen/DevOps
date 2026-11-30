@@ -284,6 +284,70 @@ Synced Healthy
 
 ---
 
+## 실습5 — 이미지 배포 (코드 수정 → CI 빌드 → Git 반영 → 롤아웃, 실제 수행)
+
+CI(12주차)와 CD(이번 주)가 실제로 어떻게 이어지는지 처음부터 끝까지 직접 해봤다.
+
+**(1) 코드 수정 → PR → 머지 → CI가 새 이미지 게시**
+
+```bash
+$ git switch main && git pull --ff-only && git switch -c feature/title-cicd
+$ nano guestbook/templates/index.html
+         # <h1>{{ title }}</h1> → <h1>{{ title }} · CI/CD</h1>
+$ git commit -am "study: 제목에 CI/CD 표시 추가 (실습5 - 이미지 배포)"
+$ git push -u origin feature/title-cicd && gh pr create --fill   # PR #15
+$ gh pr merge 15   # 사람이 직접 머지
+```
+
+머지(`b9817b8`) 후 main에 대한 CI(12주차 워크플로)가 자동으로 돌아 새 이미지를 게시했다:
+
+```bash
+$ gh run list --branch main --limit 1
+STATUS    CONCLUSION  TITLE                                              EVENT  HEAD SHA
+completed success     Merge pull request #15 from quequuen/feature/title-cicd  push   b9817b8...
+```
+
+**(2) 이미지 태그 확인 → `deployment.yaml` 반영 → PR → 머지**
+
+```bash
+$ git switch main && git pull --ff-only
+$ git rev-parse --short HEAD
+b9817b8                                     # 이 커밋 해시가 곧 이미지 태그
+
+$ git switch -c ops/image-b9817b8
+$ nano week11/deployment.yaml
+         # image: ghcr.io/quequuen/guestbook:v1 → ghcr.io/quequuen/guestbook:b9817b8
+$ git diff
+$ git commit -am "ops: 배포: b9817b8 (실습5 - 이미지 배포)"
+$ git push -u origin ops/image-b9817b8 && gh pr create --fill   # PR #16
+$ gh pr merge 16   # 사람이 직접 머지
+```
+
+**(3) Argo CD가 감지 → 롤링 업데이트**
+
+머지(`70147ea`) 후, Argo CD가 polling 주기 안에 새 커밋을 감지해 **새 이미지로 롤링 업데이트**했다 (한동안 신/구 이미지 Pod가 함께 떠 있다가, 새 Pod가 Ready되면 옛 Pod가 내려간다):
+
+```bash
+$ kubectl get pods -l app=guestbook   # 전환 중
+guestbook-589cdff7f-nhm82   1/1   Running   ghcr.io/quequuen/guestbook:b9817b8
+guestbook-589cdff7f-w5qvp   1/1   Running   ghcr.io/quequuen/guestbook:b9817b8
+guestbook-68c4d4fdbf-6x7tq   1/1   Running  ghcr.io/quequuen/guestbook:v1
+guestbook-68c4d4fdbf-q9b6m   1/1   Running  ghcr.io/quequuen/guestbook:v1
+
+# 전환 완료 후
+$ kubectl get pods -l app=guestbook
+guestbook-589cdff7f-nhm82   1/1   Running   ghcr.io/quequuen/guestbook:b9817b8
+guestbook-589cdff7f-w5qvp   1/1   Running   ghcr.io/quequuen/guestbook:b9817b8
+
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.status} {.status.health.status}'
+Synced Healthy
+```
+
+- 확인한 것: **우리는 `kubectl set image`를 한 번도 입력하지 않았다.** 12주차의 고민("이미지가 ghcr.io에 올라간 것만으로는 배포가 안 된다")이 여기서 완전히 풀렸다 — "이미지 게시"와 "Git의 `image:` 값 변경"은 서로 다른 단계이고, **후자(Git 반영)가 있어야만** Argo CD가 실제로 배포한다.
+- 전체 흐름: 코드 PR 머지 → (CI) 이미지 빌드·게시 → 태그 확인 → `image:` 값 변경 PR → 머지 → (Argo CD) 롤링 업데이트. 두 번의 PR, 한 번도 사람이 클러스터에 직접 손대지 않았다.
+
+---
+
 ## Argo CD 화면 읽는 방법
 
 | 구분 | 값 | 의미 |
