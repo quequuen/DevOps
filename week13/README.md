@@ -230,6 +230,60 @@ Synced Healthy
 
 ---
 
+## 실습4 — prune (추가 → 확인 → 삭제 → 확인, 실제 수행)
+
+"Git에서 지우면 클러스터에서도 지워지는가"를 직접 확인했다 — 양쪽 다 PR로만 작업했다.
+
+**(1) 추가**
+
+```bash
+$ git switch main && git pull --ff-only && git switch -c ops/add-hello
+$ cat > week11/hello.yaml << 'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hello
+data:
+  MESSAGE: "GitOps"
+EOF
+$ git add week11/hello.yaml && git commit -m "ops: hello ConfigMap 추가 (실습4 - prune 전 단계)"
+$ git push -u origin ops/add-hello && gh pr create --fill   # PR #13
+$ gh pr merge 13   # 사람이 직접 머지
+```
+
+머지(`c374d22`) 후 Argo CD가 자동으로 생성:
+
+```bash
+$ kubectl get cm hello
+NAME    DATA   AGE
+hello   1      2s
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.status} {.status.health.status}'
+Synced Healthy
+```
+
+**(2) 삭제**
+
+```bash
+$ git switch main && git pull --ff-only && git switch -c ops/remove-hello
+$ git rm week11/hello.yaml && git commit -m "ops: hello ConfigMap 삭제 (실습4 - prune 확인)"
+$ git push -u origin ops/remove-hello && gh pr create --fill   # PR #14
+$ gh pr merge 14   # 사람이 직접 머지
+```
+
+머지(`f2dc9aa`) 후, `kubectl delete`를 한 번도 입력하지 않았는데도 클러스터에서 사라졌다:
+
+```bash
+$ kubectl get cm hello
+Error from server (NotFound): configmaps "hello" not found
+$ kubectl get application guestbook -n argocd -o jsonpath='{.status.sync.status} {.status.health.status}'
+Synced Healthy
+```
+
+- `syncPolicy.automated.prune: true`가 없었다면, Git에서 파일을 지워도 Argo CD는 "새로 추가된 게 없으니" 그대로 두고 클러스터에는 `hello`가 계속 남아 있었을 것이다.
+- 결론: **클러스터에서 무언가를 지우고 싶으면 `kubectl delete`가 아니라 Git에서 지우고 PR을 머지한다** — 그래야 "지운 사실"도 커밋 기록으로 남는다.
+
+---
+
 ## Argo CD 화면 읽는 방법
 
 | 구분 | 값 | 의미 |
