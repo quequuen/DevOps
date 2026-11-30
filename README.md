@@ -82,3 +82,5 @@ src/
 - [7주차 내용 정리](./week07/README.md)
 - [9주차 내용 정리](./week09/README.md)
 - [11주차 내용 정리](./week11/README.md)
+- [12주차 내용 정리](./week12/README.md)
+- [13주차 내용 정리](./week13/README.md)
