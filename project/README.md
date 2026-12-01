@@ -30,4 +30,4 @@ guestbook-589cdff7f-w5qvp   1/1   Running
 
 각 단계의 상세 기록은 [`../README.md`](../README.md)의 주차별 정리를 참고하세요. 실습 중 겪은 실패와 해결 과정은 특히 [`week13/README.md`](../week13/README.md)에 자세히 남겨뒀습니다 (Argo CD의 Drift 자동 복구를 처음 겪은 경험 등).
 
-발표 자료는 이 디렉터리가 아니라 별도로 준비합니다.
+발표 자료는 [`DevOps_프로젝트_발표.pptx`](DevOps_프로젝트_발표.pptx)로 같이 제출합니다.
