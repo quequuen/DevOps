@@ -3,7 +3,7 @@ kind: ConfigMap
 metadata:
   name: guestbook-config
 data:
-  APP_TITLE: "방명록 (k8s)"
+  APP_TITLE: "DevOps toy project"
   THEME_COLOR: "#16a34a"
   REDIS_HOST: "redis"
   REDIS_PORT: "6379"
